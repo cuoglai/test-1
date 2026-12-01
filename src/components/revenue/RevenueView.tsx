@@ -53,8 +53,26 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
-  // State mở/thu gọn danh sách ca của từng CTV
+  // State mở/thu gọn danh sách ca của từng CTV (theo tháng)
   const [expandedCtvIds, setExpandedCtvIds] = useState<Set<string>>(new Set());
+
+  // State mở/thu gọn danh sách ca của từng CTV (theo ngày đang chọn)
+  const [expandedDailyCtvIds, setExpandedDailyCtvIds] = useState<Set<string>>(new Set());
+
+  // State hiển thị/thu gọn phần tổng hợp toàn bộ tháng (mặc định thu gọn)
+  const [showMonthlySummary, setShowMonthlySummary] = useState<boolean>(false);
+
+  const toggleDailyCtvExpand = (id: string) => {
+    setExpandedDailyCtvIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
 
   const toggleCtvExpand = (id: string) => {
     setExpandedCtvIds((prev) => {
@@ -112,12 +130,18 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     }
   };
 
+  const handleSelectDate = (dateStr: string) => {
+    setSelectedDate(dateStr);
+    setExpandedDailyCtvIds(new Set());
+  };
+
   const handleCurrentMonth = () => {
     const now = new Date();
     setYear(now.getFullYear());
     setMonth(now.getMonth() + 1);
     const dStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     setSelectedDate(dStr);
+    setExpandedDailyCtvIds(new Set());
   };
 
   const ymPrefix = `${year}-${String(month).padStart(2, '0')}`;
@@ -216,11 +240,63 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     return [...list].sort((a, b) => a.startTime.localeCompare(b.startTime));
   }, [bookingsByDate, selectedDate]);
 
+  const selectedDateActiveShiftCount = useMemo(() => {
+    return selectedDateBookings.filter((b) => b.status !== 'cancelled').length;
+  }, [selectedDateBookings]);
+
   const selectedDateGuestCount = useMemo(() => {
     return selectedDateBookings
       .filter((b) => b.status !== 'cancelled')
       .reduce((sum, b) => sum + getBookingGuestCount(b), 0);
   }, [selectedDateBookings]);
+
+  // Nhóm các ca trong ngày đang chọn theo từng CTV
+  const selectedDateCtvStats = useMemo(() => {
+    const map = new Map<string, { ctvInfo?: CTV; bookings: Booking[] }>();
+
+    selectedDateBookings.forEach((b) => {
+      const fallbackName = b.ctvNameSnapshot || b.ctvName || 'CTV';
+      const ctvId = b.ctvId || `name:${fallbackName}`;
+      if (!map.has(ctvId)) {
+        const registeredCtv = ctvs.find((c) => c.id === b.ctvId);
+        map.set(ctvId, {
+          ctvInfo: registeredCtv || {
+            id: ctvId,
+            name: fallbackName,
+            phone: '',
+            active: true,
+            color: '#8E8E93'
+          },
+          bookings: []
+        });
+      }
+      map.get(ctvId)!.bookings.push(b);
+    });
+
+    const list = Array.from(map.entries()).map(([id, data]) => {
+      const activeShifts = data.bookings.filter((b) => b.status !== 'cancelled');
+      const shiftCount = activeShifts.length;
+      const guestCount = activeShifts.reduce((acc, b) => acc + getBookingGuestCount(b), 0);
+      const completedCount = activeShifts.filter((b) => b.status === 'completed').length;
+      const sortedBookings = [...data.bookings].sort((a, b) =>
+        a.startTime.localeCompare(b.startTime)
+      );
+
+      return {
+        id,
+        name: data.ctvInfo?.name || 'CTV',
+        phone: data.ctvInfo?.phone || '',
+        color: data.ctvInfo?.color || '#007AFF',
+        totalBookings: data.bookings.length,
+        shiftCount,
+        guestCount,
+        completedCount,
+        bookings: sortedBookings
+      };
+    });
+
+    return list.sort((a, b) => b.shiftCount - a.shiftCount || b.guestCount - a.guestCount);
+  }, [selectedDateBookings, ctvs]);
 
   // 7. Nhóm theo từng CTV và tính chuẩn số ca & số khách
   const ctvStatsList = useMemo(() => {
@@ -459,7 +535,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
               <button
                 key={day.dateStr}
                 type="button"
-                onClick={() => setSelectedDate(day.dateStr)}
+                onClick={() => handleSelectDate(day.dateStr)}
                 style={
                   isSelected
                     ? {
@@ -519,9 +595,9 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
         </div>
       </div>
 
-      {/* 4. CHI TIẾT CA MAKE NGÀY ĐANG CHỌN TRÊN BẢNG LỊCH */}
+      {/* 4. CHI TIẾT CA MAKE NGÀY ĐANG CHỌN TRÊN BẢNG LỊCH (NHÓM THEO TỪNG CTV) */}
       <div className={`rounded-2xl border ${cardBg} shadow-2xs p-3 sm:p-3.5 mb-3.5`}>
-        <div className="flex items-center justify-between mb-2.5 pb-1 border-b border-black/5 dark:border-white/5">
+        <div className="flex items-center justify-between mb-2.5 pb-1.5 border-b border-black/5 dark:border-white/5">
           <div className="flex items-center gap-1.5">
             <Clock className="w-4 h-4 text-amber-500" />
             <h2 className={`text-[13.5px] font-bold ${textPrimary}`}>
@@ -529,11 +605,11 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
             </h2>
           </div>
           <span className="text-[11.5px] font-bold text-amber-600 dark:text-amber-400">
-            {selectedDateBookings.length} ca · {selectedDateGuestCount} khách
+            {selectedDateActiveShiftCount} ca · {selectedDateGuestCount} khách
           </span>
         </div>
 
-        {selectedDateBookings.length === 0 ? (
+        {selectedDateCtvStats.length === 0 ? (
           <div className={`p-4 text-center rounded-xl ${innerCardBg}`}>
             <p className={`text-[12.5px] ${textSecondary}`}>
               Ngày {formatDisplayDate(selectedDate)} chưa có lịch điều phối CTV nào.
@@ -541,63 +617,149 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
           </div>
         ) : (
           <div className="space-y-2">
-            {selectedDateBookings.map((b) => {
-              const badge = getStatusBadgeInfo(b.status);
-              const guestNum = getBookingGuestCount(b);
+            {selectedDateCtvStats.map((ctv) => {
+              const isExpanded = expandedDailyCtvIds.has(ctv.id);
 
               return (
                 <div
-                  key={b.id}
-                  onClick={() => onSelectBooking(b)}
-                  className={`p-2.5 rounded-xl border ${innerCardBg} hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer flex flex-col gap-1.5`}
+                  key={ctv.id}
+                  className={`rounded-xl border ${innerCardBg} overflow-hidden transition-all`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`text-[12.5px] font-extrabold ${textPrimary}`}>
-                        {b.startTime} - {b.endTime}
-                      </span>
-                      <span className="text-[11.5px] font-semibold text-purple-600 dark:text-purple-400 bg-purple-500/10 px-1.5 py-0.2 rounded-md">
-                        {b.ctvNameSnapshot || b.ctvName || 'CTV'}
-                      </span>
-                    </div>
+                  {/* CTV Header Row for Selected Date */}
+                  <div
+                    onClick={() => toggleDailyCtvExpand(ctv.id)}
+                    className="p-2.5 sm:p-3 cursor-pointer hover:opacity-95 active:bg-black/5 dark:active:bg-white/5 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      {/* Left: Avatar & CTV info */}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-full flex items-center justify-center font-extrabold text-[12px] text-white shrink-0 shadow-xs"
+                          style={{ backgroundColor: ctv.color || '#007AFF' }}
+                        >
+                          {getInitials(ctv.name)}
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className={`text-[13.5px] font-bold truncate ${textPrimary}`}>
+                            {ctv.name}
+                          </h3>
+                          <p className={`text-[11px] truncate ${textSecondary}`}>
+                            {ctv.phone || `${ctv.completedCount} hoàn thành`}
+                          </p>
+                        </div>
+                      </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <span className={`px-2 py-0.5 rounded-md text-[11px] font-black ${
-                        isDark ? 'bg-blue-950/70 text-blue-300' : 'bg-blue-50 text-blue-700'
-                      }`}>
-                        👥 {guestNum} khách
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold flex items-center gap-1 ${badge.badgeColor}`}>
-                        <span>{badge.dot}</span>
-                        <span>{badge.label}</span>
-                      </span>
+                      {/* Right: Số ca & Số khách trong ngày */}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <div className="flex items-center gap-1.5 justify-end">
+                            <span
+                              className="px-2 py-0.5 rounded-lg text-[11.5px] font-extrabold leading-tight"
+                              style={{
+                                backgroundColor: accentConfig.lightBg,
+                                color: accentConfig.hex
+                              }}
+                            >
+                              {ctv.shiftCount} ca
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[11.5px] font-extrabold leading-tight ${
+                                isDark ? 'bg-blue-950/70 text-blue-300' : 'bg-blue-50 text-blue-700'
+                              }`}
+                            >
+                              {ctv.guestCount} khách
+                            </span>
+                          </div>
+                          {ctv.phone && (
+                            <span className={`text-[10px] ${textSecondary} block mt-0.5`}>
+                              {ctv.completedCount} hoàn thành
+                            </span>
+                          )}
+                        </div>
+
+                        <div className={`p-1.5 rounded-lg ${isDark ? 'bg-[#1C1C1E]' : 'bg-white'} border ${isDark ? 'border-[#3A3A3C]' : 'border-[#E5E5EA]'}`}>
+                          {isExpanded ? (
+                            <ChevronUp className={`w-3.5 h-3.5 ${textSecondary}`} />
+                          ) : (
+                            <ChevronDown className={`w-3.5 h-3.5 ${textSecondary}`} />
+                          )}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between">
-                    <span className={`text-[13px] font-bold truncate ${textPrimary}`}>
-                      {b.customerName}
-                      {b.packageNameSnapshot && (
-                        <span className={`font-normal ${textSecondary} ml-1.5`}>
-                          ({b.packageNameSnapshot})
+                  {/* Expandable shift list for this CTV on selectedDate */}
+                  {isExpanded && (
+                    <div className={`border-t ${isDark ? 'border-[#3A3A3C]' : 'border-[#E5E5EA]'} p-2.5 space-y-1.5 ${isDark ? 'bg-[#1C1C1E]/60' : 'bg-white/80'}`}>
+                      <div className="flex items-center justify-between pb-0.5 px-0.5">
+                        <span className={`text-[10.5px] font-bold uppercase tracking-wider ${textSecondary}`}>
+                          Danh sách ca ({ctv.bookings.length})
                         </span>
-                      )}
-                    </span>
-                  </div>
+                        <span className={`text-[10.5px] ${textSecondary}`}>
+                          Chạm ca để xem/sửa
+                        </span>
+                      </div>
 
-                  {b.customerAddress && (
-                    <div className="flex items-center gap-1 text-[11.5px] text-[#8E8E93] truncate">
-                      <MapPin className="w-3 h-3 shrink-0" />
-                      <span className="truncate">{b.customerAddress}</span>
-                    </div>
-                  )}
+                      {ctv.bookings.map((b) => {
+                        const badge = getStatusBadgeInfo(b.status);
+                        const guestNum = getBookingGuestCount(b);
 
-                  {b.note && (
-                    <div className={`flex items-start gap-1 text-[11px] p-1.5 rounded-lg ${
-                      isDark ? 'bg-[#1C1C1E] text-slate-300' : 'bg-white text-slate-700'
-                    }`}>
-                      <FileText className="w-3 h-3 shrink-0 mt-0.5 text-amber-500" />
-                      <span className="line-clamp-1 italic">{b.note}</span>
+                        return (
+                          <div
+                            key={b.id}
+                            onClick={() => onSelectBooking(b)}
+                            className={`p-2.5 rounded-xl border ${innerCardBg} hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer flex flex-col gap-1.5`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-[#8E8E93]" />
+                                <span className={`text-[12.5px] font-extrabold ${textPrimary}`}>
+                                  {b.startTime} - {b.endTime}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <span className={`px-2 py-0.5 rounded-md text-[11px] font-black ${
+                                  isDark ? 'bg-blue-950/70 text-blue-300' : 'bg-blue-50 text-blue-700'
+                                }`}>
+                                  👥 {guestNum} khách
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold flex items-center gap-1 ${badge.badgeColor}`}>
+                                  <span>{badge.dot}</span>
+                                  <span>{badge.label}</span>
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between">
+                              <span className={`text-[13px] font-bold truncate ${textPrimary}`}>
+                                {b.customerName}
+                                {b.packageNameSnapshot && (
+                                  <span className={`font-normal ${textSecondary} ml-1.5`}>
+                                    ({b.packageNameSnapshot})
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+
+                            {b.customerAddress && (
+                              <div className="flex items-center gap-1 text-[11.5px] text-[#8E8E93] truncate">
+                                <MapPin className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{b.customerAddress}</span>
+                              </div>
+                            )}
+
+                            {b.note && (
+                              <div className={`flex items-start gap-1 text-[11px] p-1.5 rounded-lg ${
+                                isDark ? 'bg-[#1C1C1E] text-slate-300' : 'bg-white text-slate-700'
+                              }`}>
+                                <FileText className="w-3 h-3 shrink-0 mt-0.5 text-amber-500" />
+                                <span className="line-clamp-1 italic">{b.note}</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -607,24 +769,69 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
         )}
       </div>
 
-      {/* 5. THỐNG KÊ LỊCH MAKEUP MỖI CTV (Số ca, số khách) */}
+      {/* 5. NÚT XEM TOÀN BỘ THÁNG & THỐNG KÊ TỔNG HỢP THÁNG (MẶC ĐỊNH THU GỌN) */}
       <div className="mb-2">
-        <div className="flex items-center justify-between mb-2 px-1">
-          <div className="flex items-center gap-1.5">
-            <UserCheck className="w-4 h-4 text-emerald-500" />
-            <h2 className={`text-[14px] font-bold ${textPrimary}`}>
-              Thống kê ca & khách theo từng CTV
-            </h2>
+        <button
+          type="button"
+          onClick={() => setShowMonthlySummary((prev) => !prev)}
+          className={`w-full p-3 sm:p-3.5 rounded-2xl border ${cardBg} shadow-2xs flex items-center justify-between gap-2 hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer ${
+            showMonthlySummary ? 'mb-3' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="w-8.5 h-8.5 rounded-xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: accentConfig.lightBg }}
+            >
+              <UserCheck className="w-4 h-4" style={{ color: accentConfig.hex }} />
+            </div>
+            <div className="text-left min-w-0">
+              <span className={`text-[13.5px] font-bold block truncate ${textPrimary}`}>
+                {showMonthlySummary
+                  ? `Thu gọn tổng hợp tháng ${String(month).padStart(2, '0')}/${year}`
+                  : `Xem toàn bộ tháng ${String(month).padStart(2, '0')}/${year}`}
+              </span>
+              <span className={`text-[11px] block truncate ${textSecondary}`}>
+                {activeCtvCount} CTV · {totalShifts} ca · {totalGuests} khách
+              </span>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={expandedCtvIds.size === ctvStatsList.length ? collapseAll : expandAll}
-            className={`text-[11.5px] font-semibold text-[#8E8E93] hover:${textPrimary} cursor-pointer`}
-          >
-            {expandedCtvIds.size === ctvStatsList.length ? 'Thu gọn' : 'Mở tất cả'}
-          </button>
-        </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className="text-[11.5px] font-bold"
+              style={{ color: accentConfig.hex }}
+            >
+              {showMonthlySummary ? 'Thu gọn' : 'Xem chi tiết'}
+            </span>
+            <div className={`p-1 rounded-lg ${innerCardBg}`}>
+              {showMonthlySummary ? (
+                <ChevronUp className="w-4 h-4" style={{ color: accentConfig.hex }} />
+              ) : (
+                <ChevronDown className="w-4 h-4" style={{ color: accentConfig.hex }} />
+              )}
+            </div>
+          </div>
+        </button>
+
+        {showMonthlySummary && (
+          <>
+            <div className="flex items-center justify-between mb-2 px-1">
+              <div className="flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-emerald-500" />
+                <h2 className={`text-[14px] font-bold ${textPrimary}`}>
+                  Thống kê ca & khách theo từng CTV
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={expandedCtvIds.size === ctvStatsList.length ? collapseAll : expandAll}
+                className={`text-[11.5px] font-semibold text-[#8E8E93] hover:${textPrimary} cursor-pointer`}
+              >
+                {expandedCtvIds.size === ctvStatsList.length ? 'Thu gọn' : 'Mở tất cả'}
+              </button>
+            </div>
 
         {/* Search CTV input */}
         <div className="relative mb-2.5">
@@ -834,6 +1041,8 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
               );
             })}
           </div>
+        )}
+          </>
         )}
       </div>
     </div>
